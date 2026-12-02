@@ -1,0 +1,12 @@
+streamlit[auth]>=1.50
+google-genai>=1.30
+google-api-python-client>=2.150
+google-auth>=2.35
+google-auth-oauthlib>=1.2
+msal>=1.31
+requests>=2.32
+charset-normalizer
+gTTS>=2.5
+tzdata
+icalendar>=6
+recurring-ical-events>=3
