@@ -116,9 +116,11 @@ def _body(row, start_from):
     e = datetime.combine(day, row["End"], tz())
     rule = "RRULE:FREQ=DAILY" if byday is None else f"RRULE:FREQ=WEEKLY;BYDAY={byday}"
     minutes = int(config.get("REMINDER_MINUTES", 15))
+    url = app_url()
     return {
         "summary": row["Activity"],
-        "description": "From your KPS Agent timetable (edit it in KPS Agent → Plan).",
+        "location": url,  # tapping the reminder shows this link → opens KPS Agent
+        "description": f"📲 Open KPS Agent: {url}\n\nFrom your KPS Agent timetable (edit it in KPS Agent → Plan).",
         "start": {"dateTime": s.isoformat(), "timeZone": str(tz())},
         "end": {"dateTime": e.isoformat(), "timeZone": str(tz())},
         "recurrence": [rule],
@@ -126,6 +128,33 @@ def _body(row, start_from):
                       "overrides": [{"method": "popup", "minutes": minutes}] if row["Alert"] else []},
         "transparency": "opaque",
         "colorId": "7",  # peacock / teal in Google Calendar
+        "extendedProperties": {"private": dict(TAG)},
+    }
+
+
+def app_url():
+    from . import session
+
+    default = "https://kps-agent-lab.streamlit.app" if session.public_mode() else "https://kps-agent.streamlit.app"
+    return str(config.get("APP_URL", default))
+
+
+def _checkin_body(start_from):
+    """Daily nudge to open KPS Agent for the evening check-in (notification at the exact time)."""
+    hh, mm = (int(x) for x in str(config.get("CHECKIN_TIME", "21:30")).split(":"))
+    s = datetime.combine(start_from, time(hh, mm), tz())
+    url = app_url()
+    return {
+        "summary": "📲 Open KPS Agent — check in your day",
+        "location": url,
+        "description": f"Tap to open KPS Agent: {url}\n\nTick what you finished today, add a PhD note, "
+                       "and see your Focus Score.",
+        "start": {"dateTime": s.isoformat(), "timeZone": str(tz())},
+        "end": {"dateTime": (s + timedelta(minutes=10)).isoformat(), "timeZone": str(tz())},
+        "recurrence": ["RRULE:FREQ=DAILY"],
+        "reminders": {"useDefault": False, "overrides": [{"method": "popup", "minutes": 0}]},
+        "transparency": "transparent",
+        "colorId": "6",
         "extendedProperties": {"private": dict(TAG)},
     }
 
@@ -193,6 +222,8 @@ def apply(rows, start_from=None, calendar_id=None):
     removed = remove(cal)
     for r in rows:
         google_cal.service().events().insert(calendarId=cal, body=_body(r, start_from)).execute()
+    if str(config.get("DAILY_CHECKIN_REMINDER", "true")).lower() in ("1", "true", "yes"):
+        google_cal.service().events().insert(calendarId=cal, body=_checkin_body(start_from)).execute()
     hidden = _hide(cal)
     return {"created": len(rows), "removed": removed, "alerts": sum(1 for r in rows if r["Alert"]), "hidden": hidden}
 

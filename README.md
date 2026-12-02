@@ -1,19 +1,51 @@
-# 🎓 PhD Voice Assistant
+# 🎓 KPS Agent — PhD voice assistant
 
-Speak (or type) to book meetings in **Google Calendar** and **Outlook / MS Teams**,
-check free time, move or cancel meetings, and keep a **PhD progress log** with weekly
-updates for your advisor. Runs as a Streamlit website, free.
+Say **"Agent, …"** (or type) to book meetings in **Google Calendar** and **Outlook / MS Teams**, see your
+**month / week / day calendar**, keep a **daily timetable** with reminders, **check in** what you finished,
+get a **Focus Score** (work, meetings, tasks, PhD log), and keep a **PhD progress log** with weekly updates
+for your guide. Runs as a free Streamlit website on laptop and phone.
 
 | Part | Free service |
 |---|---|
-| Brain | Gemini API free tier (switch to a local Ollama model any time) |
-| Voice | Gemini speech-to-text + free text-to-speech (gTTS) |
-| Calendars | Google Calendar API, Microsoft Graph (Outlook + Teams) |
-| PhD log | A Google Sheet in your own Drive |
+| Brain | Smart mode: Gemini API free tier · Basic mode: no AI needed · optional local Ollama |
+| Voice | Browser speech recognition ("Agent …", tap-to-talk) + gTTS spoken replies |
+| Calendars | Google Calendar API · Outlook read-only via published ICS link · Teams via pre-filled form |
+| Timetable reminders | Hidden "KPS Timetable" Google calendar (main calendar never touched) |
+| PhD log, timetable, check-ins | Your own Google Sheet "PhD Progress Log" (tabs Log, Timetable, Progress) |
 | Website | Streamlit Community Cloud |
 
 **Safety:** it books your own events straight away. If other people would get an
 invite, or the time clashes, or you ask to cancel, it asks "yes/no" first.
+
+## Folder map
+
+```
+phd-agent/                 ← this folder (private GitHub repo premsingh28/KPS_Agent)
+├─ app.py                  the website: Home dashboard, Ask, Calendar, Plan, Log tabs, ☰ menu
+├─ agent/                  all the logic
+│  ├─ brain.py             Smart mode (Gemini / Ollama) — understands any sentence, uses tools
+│  ├─ basic.py             Basic mode — simple sentences, no AI key
+│  ├─ tools.py             actions: book / move / cancel, free slots, log, check-in, scores, timetable
+│  ├─ google_cal.py        Google Calendar + Sheets      outlook_ics.py  Outlook (read-only)
+│  ├─ outlook_cal.py       full Outlook (only if IT approves)   forms.py  Teams/Outlook pre-filled forms
+│  ├─ timetable.py         daily routine + hidden reminder calendar
+│  ├─ progress.py          daily check-in and scores     phd_log.py  PhD notes
+│  ├─ session.py           lab version: per-person sign-in and settings
+│  ├─ handsfree.py         "Agent…" voice listener       voice.py  spoken replies
+│  ├─ notify.py            in-app reminders (used only if the timetable is app-only)
+│  ├─ calview.py, ui.py    calendar drawing, colours and layout
+│  └─ config.py, timeutil.py
+├─ pages/privacy.py        in-app privacy page
+├─ static/kps-sw.js        helper for phone notifications
+├─ setup_*.py              one-time setup scripts (Gemini key, Google, Outlook link, Microsoft)
+├─ .streamlit/             config.toml (theme) · secrets.toml (PRIVATE, not on GitHub)
+├─ lab/                    PRIVATE settings for the lab app (not on GitHub)
+├─ CLAUDE.md               full handover notes for any new chat / AI
+└─ README.md               this file
+Related folders next to it:
+  kps-agent-lab/  public code-only copy → https://kps-agent-lab.streamlit.app (lab & friends)
+  kps-agent-site/ public privacy/terms pages → https://premsingh28.github.io/kps-agent-site/
+```
 
 ---
 
