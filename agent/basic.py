@@ -173,7 +173,10 @@ class RuleBrain:
             r = run("log_phd_progress", entry=m.group(1).strip())
             return ("Saved to your PhD log." if r.get("saved") else f"Couldn't save: {r.get('error')}"), actions
 
-        if re.search(r"\b(time ?table|routine|plan tab|my plan)\b", low):
+        routine_repeat = (re.search(r"\b(every ?day|daily|weekdays?|weekends?)\b", low)
+                          and re.search(tools.ROUTINE_RE, low)
+                          and not re.search(r"\b(meeting|call|appointment|teams|with)\b", low))
+        if re.search(r"\b(time ?table|routine|plan tab|my plan)\b", low) or routine_repeat:
             return self._timetable(text, low, run), actions
 
         if re.search(r"\b(score|performance|how am i doing|how did i do|focus)\b", low):

@@ -133,6 +133,13 @@ def create_event(title, start, end=None, calendar=None, online_meeting=False, at
         reasons.append("it clashes with " + "; ".join(f"'{c['title']}' ({fmt_time(c['start'])}-{fmt_time(c['end'])})" for c in clashes))
     repeat = (repeat or "none").lower()
     repeats = repeat in ("daily", "weekdays", "weekly", "monthly")
+    # Safety net: a repeating personal routine (wake up, meals, walk, study, sleep…) belongs in the
+    # timetable (Plan), never as events in the main Google Calendar.
+    if repeat in ("daily", "weekdays", "weekly") and not attendees and not online_meeting and re.search(ROUTINE_RE, title, re.I):
+        days = {"daily": "Every day", "weekdays": "Weekdays (Mon–Fri)"}.get(repeat) or s.strftime("%a")
+        r = timetable_update("add", title, days=days, start=s.strftime("%H:%M"), end=e.strftime("%H:%M"),
+                             alert=True)
+        return {**r, "note": "Added to the timetable (Plan) instead of the main calendar."}
     until = parse(repeat_until).date() if repeat_until else None
     summary = (f"'{title}' on {fmt(s)} to {fmt_time(e)} in {calendar} calendar"
                + (f", repeating {repeat}" + (f" until {until:%d %b %Y}" if until else "") if repeats else "")
@@ -233,6 +240,10 @@ def get_scores():
                           int(config.get("WEEKLY_LOG_GOAL", 5)))
     return {"overall": res["overall"], "work": res["work"], "meetings": res["meeting"], "tasks": res["task"],
             "phd_log": res["log"], "not_checked_in": res["unmarked"], "summary": progress.summary(res)}
+
+
+ROUTINE_RE = (r"\b(wake|breakfast|lunch|dinner|snack|tea|coffee break|sleep|bed|walk|gym|exercise|workout|yoga|"
+              r"run|jog|study|reading|read|lab|research|writing|prayer|meditat|bath|shower)")
 
 
 def days_from_words(text):

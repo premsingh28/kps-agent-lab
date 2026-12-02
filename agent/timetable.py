@@ -193,15 +193,32 @@ def apply(rows, start_from=None, calendar_id=None):
     removed = remove(cal)
     for r in rows:
         google_cal.service().events().insert(calendarId=cal, body=_body(r, start_from)).execute()
-    return {"created": len(rows), "removed": removed, "alerts": sum(1 for r in rows if r["Alert"])}
+    hidden = _hide(cal)
+    return {"created": len(rows), "removed": removed, "alerts": sum(1 for r in rows if r["Alert"]), "hidden": hidden}
+
+
+def _hide(cal):
+    """Keep 'KPS Timetable' out of the main calendar view (Google may re-show it after changes)."""
+    import time as _time
+
+    svc = google_cal.service()
+    for _ in range(5):
+        try:
+            svc.calendarList().patch(calendarId=cal, body={"selected": False, "colorId": "6"}).execute()
+            _time.sleep(1.0)
+            if not svc.calendarList().get(calendarId=cal).execute().get("selected"):
+                return True
+        except Exception:
+            _time.sleep(1.0)
+    return False
 
 
 def sync(rows):
-    """Optional: mirror the timetable into the 'KPS Timetable' Google calendar for on-time reminders.
-    OFF by default — the owner chose to keep the timetable out of Google Calendar completely
-    (set TIMETABLE_IN_GOOGLE = true in secrets to turn it back on)."""
+    """Mirror the timetable into the separate, HIDDEN 'KPS Timetable' Google calendar, so Google sends the
+    reminders exactly on time even when KPS Agent is closed. Never touches the main calendar.
+    ON by default (owner's choice); set TIMETABLE_IN_GOOGLE = false in secrets to keep it app-only."""
     rows = clean(rows)
-    if str(config.get("TIMETABLE_IN_GOOGLE", "false")).lower() not in ("1", "true", "yes"):
+    if str(config.get("TIMETABLE_IN_GOOGLE", "true")).lower() not in ("1", "true", "yes"):
         return {"created": 0, "removed": 0, "alerts": sum(1 for r in rows if r["Alert"]), "google": False}
     return {**apply(rows), "google": True}
 
