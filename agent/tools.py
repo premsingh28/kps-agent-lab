@@ -199,10 +199,20 @@ def lookup_contact(name):
     return {"found": True, "matches": matches}
 
 
+def plan_events(start_day, days):
+    """Calendar meetings + the in-app timetable for `days` days (timetable is not in Google Calendar)."""
+    start = datetime.combine(start_day, time.min, tz())
+    events, _ = _collect(start, start + timedelta(days=days)) if connected() else ([], {})
+    events = [e for e in events if not e.get("timetable")]  # ignore any old timetable copies in Google
+    try:
+        events += timetable.events_for(timetable.load(), start_day, days)
+    except Exception:
+        pass
+    return sorted(events, key=lambda e: e["start"])
+
+
 def _today_items():
-    start = datetime.combine(now().date(), time.min, tz())
-    events, _ = _collect(start, start + timedelta(days=1))
-    return progress.items_from_events(events)
+    return progress.items_from_events(plan_events(now().date(), 1))
 
 
 def check_in(items, status="done"):
@@ -218,8 +228,7 @@ def check_in(items, status="done"):
 
 def get_scores():
     """Focus Score and work / meeting / PhD-log scores for the last 7 days."""
-    start = datetime.combine(now().date() - timedelta(days=6), time.min, tz())
-    events, _ = _collect(start, start + timedelta(days=7))
+    events = plan_events(now().date() - timedelta(days=6), 7)
     res = progress.scores(progress.items_from_events(events), progress.load(14), len(phd_log.get_entries(7)),
                           int(config.get("WEEKLY_LOG_GOAL", 5)))
     return {"overall": res["overall"], "work": res["work"], "meetings": res["meeting"], "tasks": res["task"],
@@ -295,8 +304,8 @@ def timetable_update(action, activity, days=None, start=None, end=None, alert=No
         if not new["Start"] or new["End"] <= new["Start"]:
             return {"error": "Please tell me the start and end time, e.g. 'from 9 to 11 am'."}
         rows = [r for r in rows if r not in matches] + [new]
-    saved = timetable.save(rows)
-    res = timetable.apply(saved)
+    saved = timetable.save(rows)  # kept in KPS Agent only; alerts come from the app
+    res = {"created": len(saved)}
     if action in ("remove", "delete"):
         changed = "Removed " + ", ".join(r["Activity"] for r in matches)
     else:
@@ -383,8 +392,8 @@ TOOL_SPECS = [
     {"name": "get_scores", "description": "The user's Focus Score and work, meeting, task and PhD-log scores for the last 7 days.",
      "parameters": {"type": "object", "properties": {}, "required": []}},
     {"name": "timetable_update",
-     "description": "Add, change or remove ONE block of the user's daily timetable/routine (Plan tab). The repeating "
-                    "calendar events are updated automatically. For several blocks, call it once per block.",
+     "description": "Add, change or remove ONE block of the user's daily timetable/routine (Plan tab). It is kept in "
+                    "KPS Agent only (not Google Calendar); alerts come from the app. For several blocks, call it once per block.",
      "parameters": {"type": "object", "properties": {
          "action": {"type": "string", "enum": ["add", "change", "remove"]},
          "activity": {"type": "string", "description": "e.g. Gym, Research work, Lunch"},

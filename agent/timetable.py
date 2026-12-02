@@ -162,18 +162,40 @@ def apply(rows, start_from=None):
     return {"created": created, "removed": removed}
 
 
-def preview_events(rows, first_day):
-    """Fake event dicts for the week preview (no calendar calls)."""
+def events_for(rows, first_day, days=7):
+    """The timetable as event-like dicts for the app's own calendar, Home and scores (not Google)."""
     out = []
     for i, r in enumerate(clean(rows)):
-        for d in range(7):
+        for d in range(days):
             day = first_day + timedelta(days=d)
             if day.weekday() in DAYS[r["Days"]][1]:
-                out.append({"calendar": "google", "id": f"tt{i}{d}", "title": r["Activity"], "all_day": False,
+                out.append({"calendar": "plan", "id": f"tt{i}-{day}", "title": r["Activity"], "all_day": False,
                             "start": datetime.combine(day, r["Start"], tz()),
-                            "end": datetime.combine(day, r["End"], tz()),
+                            "end": datetime.combine(day, r["End"], tz()), "timetable": True, "alert": r["Alert"],
                             "location": "", "meeting_link": "", "link": "", "attendees": []})
     return out
+
+
+def preview_events(rows, first_day):
+    return events_for(rows, first_day, 7)
+
+
+def alerts(rows, minutes=15, hours=26):
+    """Upcoming app alerts (blocks with Alert ticked) for the next `hours` hours, as epoch milliseconds."""
+    t = now()
+    out = []
+    for e in events_for(rows, t.date(), 2):
+        at = e["start"] - timedelta(minutes=minutes)
+        if e["alert"] and t - timedelta(minutes=10) <= at <= t + timedelta(hours=hours):
+            out.append({"at": int(at.timestamp() * 1000), "key": f"{e['start']:%Y-%m-%d %H:%M} {e['title']}",
+                        "title": f"⏰ {e['title']} in {minutes} minutes",
+                        "body": f"{e['title']} starts at {e['start']:%I:%M %p}".replace(" 0", " ")})
+    return out
+
+
+def calendar_count():
+    """How many old timetable series are still in Google Calendar (from the earlier version)."""
+    return len(_tagged_series())
 
 
 def clashes(rows, other_events):

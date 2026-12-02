@@ -6,6 +6,9 @@ secondaryBackgroundColor = "#fbfaf7"
 textColor = "#24323a"
 font = "sans serif"
 
+[server]
+enableStaticServing = true
+
 [client]
 toolbarMode = "minimal"
 showSidebarNavigation = false

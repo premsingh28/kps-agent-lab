@@ -34,15 +34,28 @@ _PARENT_SCRIPT = r"""
     } catch (e) {}
   }
   function speaking() { return [...D.querySelectorAll('audio')].some(a => !a.paused && !a.ended); }
-  function send(text) {
+  function appBusy() {
+    const ta = D.querySelector('[data-testid="stChatInputTextArea"]');
+    const running = D.querySelector('[data-testid="stStatusWidget"]');   // "Running..." indicator
+    return !ta || ta.disabled || (running && /running|stop/i.test(running.innerText || ''));
+  }
+  function send(text, tries = 0) {
+    // If KPS Agent is still answering the last request, wait (up to ~30 s) instead of losing the words.
+    if (appBusy() && tries < 60) {
+      setBadge('⏳ waiting… ' + text, '#2f8f8a');
+      setTimeout(() => send(text, tries + 1), 500);
+      return;
+    }
     const ta = D.querySelector('[data-testid="stChatInputTextArea"]');
     if (!ta) { setBadge('Open the Assistant tab to use voice', '#7a2a2a'); return; }
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(ta, text);
     ta.dispatchEvent(new Event('input', { bubbles: true }));
-    setTimeout(() => { const b = D.querySelector('[data-testid="stChatInputSubmitButton"]'); if (b) b.click(); }, 200);
+    setTimeout(() => { const b = D.querySelector('[data-testid="stChatInputSubmitButton"]'); if (b) b.click(); }, 250);
     setBadge('⏳ ' + text, '#2f8f8a');
     setTimeout(() => { if (st.on && !armed) setBadge(IDLE, '#1f5d6e'); }, 6000);
   }
+  function stopSpeaking() { D.querySelectorAll('audio').forEach(a => { try { a.pause(); } catch (e) {} }); }
+  st.state = () => ({armed, buffer, lastFinal, running});  // testing
   st.simulate = (texts, isFinal = true) => rec.onresult({resultIndex: 0, results: texts.map(t => Object.assign([{transcript: t}], {isFinal}))});  // testing
   st.send = send;  // also used for testing
 
@@ -56,10 +69,16 @@ _PARENT_SCRIPT = r"""
     }
     lastFinal = t; return t;
   }
+  function freshSession() {
+    // Android Chrome keeps repeating earlier words in later results; a new session forgets them.
+    lastFinal = '';
+    try { rec.abort(); } catch (e) {}   // onend restarts listening automatically
+  }
   function finishCapture() {
     clearTimeout(armTimer); clearTimeout(maxTimer);
-    const text = buffer.trim(); armed = false; buffer = ''; lastFinal = '';
+    const text = buffer.trim(); armed = false; buffer = '';
     if (text) send(text); else if (st.on) setBadge(IDLE, '#1f5d6e');
+    freshSession();
   }
   function waitForSilence(ms) { clearTimeout(armTimer); armTimer = setTimeout(finishCapture, ms); }
   function startCapture(initial) {
@@ -71,13 +90,18 @@ _PARENT_SCRIPT = r"""
   }
 
   rec.onresult = (e) => {
-    if (!st.on || speaking()) return;
+    if (!st.on) return;
     let finals = '', interim = '';
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const r = e.results[i];
       if (r.isFinal) finals += ' ' + newPart(r[0].transcript); else interim += ' ' + r[0].transcript;
     }
     finals = finals.trim(); interim = interim.trim();
+    if (speaking() && !armed) {
+      // KPS Agent is talking: ignore its own voice, but "Agent" from the person interrupts it.
+      if (!WAKE.test(finals + ' ' + interim)) return;
+      stopSpeaking();
+    }
     if (armed) {  // keep adding words while the person is still talking
       if (finals) buffer = (buffer + ' ' + finals).trim();
       setBadge('🎙️ ' + ((buffer + ' ' + interim).trim().slice(-70) || 'Listening…'), '#c8663a');
@@ -85,12 +109,15 @@ _PARENT_SCRIPT = r"""
       return;
     }
     if (!finals) return;
-    const m = finals.match(WAKE);
-    if (!m) { lastFinal = ''; return; }
+    const all = [...finals.matchAll(new RegExp(WAKE.source, 'gi'))];
+    if (!all.length) return;   // ordinary talk (not for KPS Agent): ignore
+    const m = all[all.length - 1];  // the most recent "Agent", never an older one
     startCapture(finals.slice(m.index + m[0].length).trim());
   };
+  // Watchdog: if listening stopped for any reason (phone, network, Chrome limit), start it again.
+  setInterval(() => { if (st.on && !running) { try { rec.start(); } catch (e) {} } }, 4000);
   rec.onstart = () => { running = true; if (!armed) setBadge(IDLE, '#1f5d6e'); };
-  rec.onend = () => { running = false; if (st.on) setTimeout(() => { try { rec.start(); } catch (e) {} }, 400); };
+  rec.onend = () => { running = false; lastFinal = ''; if (st.on) setTimeout(() => { try { rec.start(); } catch (e) {} }, 400); };
   rec.onerror = (e) => {
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
       st.on = false; setBadge('🎙️ Tap here to start hands-free (allow the microphone)', '#a8442a');
@@ -98,6 +125,7 @@ _PARENT_SCRIPT = r"""
   };
   badge.onclick = () => {
     if (!st.on) { st.on = true; }
+    stopSpeaking();
     if (!running) { try { rec.start(); } catch (e) {} }
     // tap = talk now (no need to say "Agent"); tap again while talking = send now
     if (armed && buffer) { finishCapture(); return; }

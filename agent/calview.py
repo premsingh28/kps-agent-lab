@@ -4,7 +4,7 @@ from datetime import datetime, time, timedelta
 
 from .timeutil import tz
 
-COLORS = {"google": ("#2f8f8a", "#e3f1ef"), "outlook": ("#3b6fb6", "#e5ecf7")}
+COLORS = {"google": ("#2f8f8a", "#e3f1ef"), "outlook": ("#3b6fb6", "#e5ecf7"), "plan": ("#c8663a", "#f8ebe2")}
 HOUR_PX = 46
 
 
@@ -67,6 +67,7 @@ def week_html(events, first_day, days=7, highlight_id=None, start_hour=8, end_ho
 <div style="font-size:12px;color:#6b7780;margin-top:6px">
 <span style="color:{COLORS['google'][0]}">■</span> Google Calendar &nbsp;
 <span style="color:{COLORS['outlook'][0]}">■</span> Outlook / Teams &nbsp;
+<span style="color:{COLORS['plan'][0]}">■</span> My timetable (KPS Agent) &nbsp;
 <span style="color:#c8663a">▢</span> just booked — click an event to open it</div>"""
 
 

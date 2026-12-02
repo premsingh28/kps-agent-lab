@@ -7,7 +7,7 @@ from datetime import date, datetime, time, timedelta
 import streamlit as st
 
 from agent import brain as brain_mod
-from agent import basic, calview, config, handsfree, phd_log, progress, session, timetable, tools, ui, voice
+from agent import basic, calview, config, handsfree, notify, phd_log, progress, session, timetable, tools, ui, voice
 from agent.timeutil import fmt_time, now, tz
 
 st.set_page_config(page_title="KPS Agent", page_icon="🎓", layout="wide", initial_sidebar_state="collapsed")
@@ -164,6 +164,7 @@ def ask(text):
     if any(a["tool"] == "timetable_update" for a in actions):
         for k in [k for k in ss.keys() if str(k).startswith("tt_")]:
             del ss[k]  # Plan tab reloads the new timetable
+        tt_rows.clear()
         raw_events.clear()
     if ss.speak:
         ss.pending_audio = voice.speak(reply)
@@ -176,8 +177,36 @@ def _events_cached(day_iso, days, user, connected):
     return tools._collect(start, start + timedelta(days=days))
 
 
+@st.cache_data(ttl=120, show_spinner=False)
+def _tt_cached(user):  # the person's timetable (kept in KPS Agent, not Google Calendar)
+    try:
+        return timetable.load()
+    except Exception:
+        return []
+
+
+def tt_rows():
+    return _tt_cached(session.user_key())
+
+
+tt_rows.clear = _tt_cached.clear
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def old_timetable_count(user):  # timetable series left in Google Calendar by the earlier version
+    try:
+        return timetable.calendar_count()
+    except Exception:
+        return 0
+
+
 def raw_events(day_iso, days, _connected=None):
-    return _events_cached(day_iso, days, session.user_key(), tuple(tools.connected()))
+    """Calendar meetings + the in-app timetable (orange) for these days."""
+    events, errors = (_events_cached(day_iso, days, session.user_key(), tuple(tools.connected()))
+                      if tools.connected() else ([], {}))
+    events = [e for e in events if not e.get("timetable")]  # old timetable copies in Google are ignored
+    events = events + timetable.events_for(tt_rows(), datetime.fromisoformat(day_iso).date(), days)
+    return sorted(events, key=lambda e: e["start"]), errors
 
 
 raw_events.clear = _events_cached.clear
@@ -251,6 +280,7 @@ def show_header():
 
 show_header()
 handsfree.render(ss.handsfree)
+notify.render(timetable.alerts(tt_rows(), int(config.get("REMINDER_MINUTES", 15))), speak=ss.speak)
 
 QUICK = {
     "📅 Today": "What's on my calendar today?",
@@ -269,7 +299,7 @@ with tab_home:
     t = now()
     conn = tuple(tools.connected())
     try:
-        week_ev, _ = raw_events(t.date().isoformat(), 8, conn) if conn else ([], {})
+        week_ev, _ = raw_events(t.date().isoformat(), 8)
     except Exception:
         week_ev = []
     today_ev = [e for e in week_ev if e["start"].astimezone(tz()).date() == t.date()
@@ -278,11 +308,13 @@ with tab_home:
 
     c1, c2, c3 = st.columns(3, gap="medium")
     with c1, st.container(key="card_cal"):
-        timed = [e for e in today_ev if not e["all_day"]]
+        timed = [e for e in today_ev if not e["all_day"] and not e.get("timetable")]
+        colour = {"outlook": ui.OUTLOOK, "plan": ui.ORANGE}
         rows = [("all day" if e["all_day"] else fmt_time(e["start"]), e["title"],
-                 ("" if e["all_day"] else f"until {fmt_time(e['end'])}") + (" · 🎥 online" if e["meeting_link"] else ""),
-                 ui.OUTLOOK if e["calendar"] == "outlook" else ui.GOOGLE, e.get("link")) for e in today_ev]
-        st.markdown(ui.card_head("📅", "Calendar", "Today", f"{len(timed)} meeting{'s' if len(timed) != 1 else ''}")
+                 ("" if e["all_day"] else f"until {fmt_time(e['end'])}") + (" · 🎥 online" if e["meeting_link"] else "")
+                 + (" · my plan" if e.get("timetable") else ""),
+                 colour.get(e["calendar"], ui.GOOGLE), e.get("link")) for e in today_ev]
+        st.markdown(ui.card_head("📅", "Today", "meetings + plan", f"{len(timed)} meeting{'s' if len(timed) != 1 else ''}")
                     + ui.timeline(rows), unsafe_allow_html=True)
 
     with c2, st.container(key="card_assist"):
@@ -333,7 +365,7 @@ with tab_home:
     goal = int(config.get("WEEKLY_LOG_GOAL", 5))
     marks = check_marks()
     try:
-        past_ev, _ = raw_events((t.date() - timedelta(days=6)).isoformat(), 7) if conn else ([], {})
+        past_ev, _ = raw_events((t.date() - timedelta(days=6)).isoformat(), 7)
     except Exception:
         past_ev = []
     week_items = progress.items_from_events(past_ev)
@@ -590,18 +622,48 @@ with tab_today:
             for cal, err in errors.items():
                 st.error(f"{cal}: {err}")
             if not [e for e in events if not e["all_day"]]:
-                st.caption("No meetings this day 🎉 — ask the Assistant to book one.")
+                st.caption("Nothing planned this day 🎉 — ask the Assistant to book something.")
             st.html(calview.week_html(events, day, days=1))
+
+            # ---- how this day went: plan, done / skipped, score, PhD notes (history is kept)
+            items = progress.items_from_events(events)
+            if day <= today and items:
+                res = progress.day_result(items, check_marks())
+                icon = {"done": "✅", "skipped": "❌", "": "⚪"}
+                st.markdown("#### 📊 How this day went" + (f" · **{res['score']}%**" if res["score"] is not None else ""))
+                st.markdown("\n".join(
+                    f"- {icon[r['status']]} {r['label']} — "
+                    + {"done": "done", "skipped": "skipped", "": "not checked in"}[r["status"]]
+                    + (" *(meeting)*" if r["kind"] == "meeting" else "") for r in res["rows"]))
+                due = {r["key"]: ("👥 " if r["kind"] == "meeting" else "🧑‍🔬 ") + r["label"]
+                       for r in res["rows"] if r["start"] <= now()}
+                if due:
+                    with st.expander("✏️ Check in / correct this day"):
+                        picked = st.pills("Done", list(due), selection_mode="multi", format_func=lambda k: due[k],
+                                          default=[k for k in due if check_marks().get(k) == "done"],
+                                          key=f"daycheck_{day}_{ss.get('checkin_ver', 0)}",
+                                          label_visibility="collapsed")
+                        st.caption("Selected = done ✓ · not selected = skipped ✗")
+                        if st.button("💾 Save this day", key=f"daysave_{day}", use_container_width=True):
+                            progress.mark({k: ("done" if k in picked else "skipped") for k in due}, items)
+                            check_marks.clear()
+                            ss.checkin_ver = ss.get("checkin_ver", 0) + 1
+                            st.rerun()
+            if day <= today:
+                notes = [e for e in (log_entries(max(1, (today - day).days + 1)) or []) if e["date"] == day.isoformat()]
+                if notes:
+                    st.markdown("#### 📝 PhD notes this day")
+                    st.markdown("\n".join(f"- {n['time']} · {n['entry']}" for n in notes))
 
 
 # ------------------------------------------------------------------ PhD log
 with tab_plan:
     st.markdown("### 🗓️ My timetable")
-    st.caption("Fill in your daily routine once. Tap **Save + add to my calendar** and each row becomes a repeating "
-               "event in Google Calendar. Change anything and tap it again — the old timetable is replaced. "
-               "Only timetable events are ever changed, never your meetings.")
+    st.caption("Fill in your daily routine and tap **Save**. It stays **inside KPS Agent** (not in Google Calendar), "
+               "shows in orange in your Calendar and Home, counts for your scores, and KPS Agent reminds you "
+               "15 minutes before every block with 🔔 ticked — while the app is open.")
     if "google" not in tools.connected():
-        st.info("Connect Google Calendar first.")
+        st.info("Connect Google Calendar first (your timetable is stored in your own Google Sheet).")
     else:
         tt_key = f"tt_{session.user_key()}"
         if tt_key not in ss:
@@ -643,29 +705,31 @@ with tab_plan:
         except Exception:
             overlaps = []
         if overlaps:
-            st.warning("These blocks overlap meetings already in your calendar (they'll still be added):\n\n- "
-                       + "\n- ".join(overlaps[:8]))
+            st.warning("These blocks overlap meetings in your calendar:\n\n- " + "\n- ".join(overlaps[:8]))
 
-        c1, c2 = st.columns(2)
-        if c1.button("💾 Save + add to my calendar", type="primary", use_container_width=True, disabled=not valid):
-            with st.spinner("Adding your timetable to Google Calendar…"):
-                try:
-                    saved_rows = timetable.save(valid)
-                    res = timetable.apply(saved_rows)
-                    ss[tt_key] = saved_rows
-                    ss[tt_key + "_example"] = False
-                    raw_events.clear()
-                    st.success(f"✅ Added {res['created']} repeating blocks to your calendar"
-                               + (f" (replaced {res['removed']} old ones)." if res["removed"] else "."))
-                except Exception as e:
-                    st.error(f"Couldn't add the timetable: {str(e)[:300]}")
-        if c2.button("🗑️ Remove timetable from calendar", use_container_width=True):
+        if st.button("💾 Save my timetable", type="primary", use_container_width=True, disabled=not valid):
             try:
+                saved_rows = timetable.save(valid)
+                ss[tt_key] = saved_rows
+                ss[tt_key + "_example"] = False
+                tt_rows.clear()
+                n_alerts = sum(1 for r in saved_rows if r["Alert"])
+                st.success(f"✅ Saved {len(saved_rows)} blocks in KPS Agent. "
+                           + (f"{n_alerts} will remind you 15 minutes before (tap 🔔 Turn on reminders if you see it)."
+                              if n_alerts else "Tick 🔔 on a row to get a reminder for it."))
+            except Exception as e:
+                st.error(f"Couldn't save: {str(e)[:300]}")
+
+        # Clean-up: earlier versions put the timetable into Google Calendar.
+        old = old_timetable_count(session.user_key())
+        if old:
+            st.info(f"Your Google Calendar still has {old} old timetable series from before.")
+            if st.button("🧹 Remove the old timetable from Google Calendar", use_container_width=True):
                 n = timetable.remove()
                 raw_events.clear()
-                st.success(f"Removed {n} timetable blocks from your calendar. Your meetings were not touched.")
-            except Exception as e:
-                st.error(f"Couldn't remove: {str(e)[:300]}")
+                old_timetable_count.clear()
+                st.success(f"Removed {n}. Your meetings were not touched.")
+                st.rerun()
 
 with tab_log:
     with st.form("log_form", clear_on_submit=True):

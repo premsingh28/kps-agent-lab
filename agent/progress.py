@@ -52,7 +52,7 @@ def _row_key(v):
     return f"{v[0]}|{v[1]}|{v[2]}"
 
 
-def load(days=60):
+def load(days=400):
     """{key: status} for check-ins in the last `days` days."""
     sid = _sheet_id()
     values = _sheets().spreadsheets().values().get(spreadsheetId=sid, range=f"{TAB}!A2:E5000").execute().get("values", [])
@@ -74,7 +74,7 @@ def mark(statuses, items):
     sid = _sheet_id()
     values = _sheets().spreadsheets().values().get(spreadsheetId=sid, range=f"{TAB}!A2:E5000").execute().get("values", [])
     by_key = {i["key"]: i for i in items}
-    cutoff = (now().date() - timedelta(days=120)).isoformat()
+    cutoff = (now().date() - timedelta(days=400)).isoformat()  # keep more than a year of history
     keep = [v for v in values if v and _row_key(v) not in statuses and v[0] >= cutoff]
     for key, status in statuses.items():
         it = by_key.get(key)
@@ -115,6 +115,16 @@ def scores(items, marks, log_notes, log_goal=5):
         trend.append((day, _pct(done(day_items), len(day_items))))
     res["trend"] = trend
     return res
+
+
+def day_result(items, marks):
+    """One day's plan with status per item and the day's score."""
+    rows = [{**i, "status": marks.get(i["key"], "")} for i in items]
+    due = [r for r in rows if r["start"] <= now()]
+    return {"rows": rows, "score": _pct(sum(1 for r in due if r["status"] == "done"), len(due)),
+            "done": sum(1 for r in rows if r["status"] == "done"),
+            "skipped": sum(1 for r in rows if r["status"] == "skipped"),
+            "unmarked": sum(1 for r in due if not r["status"])}
 
 
 def summary(res):

@@ -303,7 +303,7 @@ class RuleBrain:
         r = run("timetable_update", **args)
         if "error" in r:
             return r["error"]
-        return f"{r.get('changed', 'Updated')}. Your timetable and calendar are updated."
+        return f"{r.get('changed', 'Updated')}. Saved in your Plan — I'll remind you from the app."
 
     @staticmethod
     def _booked(r):
