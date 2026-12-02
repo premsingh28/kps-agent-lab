@@ -7,7 +7,7 @@ from datetime import date, datetime, time, timedelta
 import streamlit as st
 
 from agent import brain as brain_mod
-from agent import basic, calview, config, handsfree, phd_log, session, timetable, tools, ui, voice
+from agent import basic, calview, config, handsfree, phd_log, progress, session, timetable, tools, ui, voice
 from agent.timeutil import fmt_time, now, tz
 
 st.set_page_config(page_title="KPS Agent", page_icon="🎓", layout="wide", initial_sidebar_state="collapsed")
@@ -159,6 +159,8 @@ def ask(text):
     if any(isinstance(a["result"], dict) and a["result"].get("status") in ("created", "updated", "cancelled")
            for a in actions):
         raw_events.clear()  # calendar changed: fetch fresh events
+    if any(a["tool"] == "check_in" for a in actions):
+        check_marks.clear()  # scores change after a voice check-in
     if ss.speak:
         ss.pending_audio = voice.speak(reply)
 
@@ -214,6 +216,21 @@ def _log_cached(days, user):  # `user` keeps each person's log separate in the c
 
 def log_entries(days):
     return _log_cached(days, session.user_key())
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _marks_cached(user):  # check-ins, per person
+    try:
+        return progress.load(14)
+    except Exception:
+        return {}
+
+
+def check_marks():
+    return _marks_cached(session.user_key())
+
+
+check_marks.clear = _marks_cached.clear
 
 
 def greeting_for(t):
@@ -308,16 +325,73 @@ with tab_home:
         ]
         st.markdown(ui.card_head("⚡", "Automations", "running for you") + ui.items(rows), unsafe_allow_html=True)
 
+    # ---- performance: Focus Score + work / meeting / task / log scores
+    goal = int(config.get("WEEKLY_LOG_GOAL", 5))
+    marks = check_marks()
+    try:
+        past_ev, _ = raw_events((t.date() - timedelta(days=6)).isoformat(), 7) if conn else ([], {})
+    except Exception:
+        past_ev = []
+    week_items = progress.items_from_events(past_ev)
+    sc = progress.scores(week_items, marks, len(entries), goal)
+
     with c5, st.container(key="card_focus"):
-        nxt = upcoming[:3]
-        focus = "".join(
+        st.markdown(
+            ui.card_head("🎯", "Focus Score", "last 7 days")
+            + ui.score_ring(sc["overall"], "Your performance",
+                            "Great week! 🎉" if sc["overall"] >= 80 else
+                            "On track — keep going 💪" if sc["overall"] >= 50 else "Check in daily to raise it")
+            + ui.score_bars([
+                ("🧑‍🔬 Work (timetable)", sc["work"], f"{sc['work_n'][0]}/{sc['work_n'][1]} blocks"),
+                ("👥 Meetings", sc["meeting"], f"{sc['meeting_n'][0]}/{sc['meeting_n'][1]} attended"),
+                ("✅ All tasks", sc["task"], f"{sc['task_n'][0]}/{sc['task_n'][1]} done"),
+                ("📝 PhD log", sc["log"], f"{sc['log_n'][0]}/{sc['log_n'][1]} notes"),
+            ])
+            + '<div style="margin-top:12px;font-weight:700;color:#1f5d6e">Daily score</div>' + ui.trend(sc["trend"]),
+            unsafe_allow_html=True)
+        with st.expander("📤 Weekly summary for my guide"):
+            st.code(progress.summary(sc), language=None, wrap_lines=True)
+
+    # ---- today's check-in + coming up
+    c6, c7 = st.columns([1.6, 1], gap="medium")
+    with c6, st.container(key="card_checkin"):
+        today_items = progress.items_from_events(today_ev)
+        due = [i for i in today_items if i["start"] <= t]
+        later = [i for i in today_items if i["start"] > t]
+        n_unmarked = sum(1 for i in due if i["key"] not in marks)
+        st.markdown(ui.card_head("✅", "Today's check-in", "tap what you finished",
+                                 f"{n_unmarked} to check" if n_unmarked else ("all done" if due else "")),
+                    unsafe_allow_html=True)
+        if not today_items:
+            st.markdown('<div class="kps-empty">Nothing planned today. Add your routine in 🗓️ Plan.</div>',
+                        unsafe_allow_html=True)
+        elif not due:
+            st.markdown('<div class="kps-empty">Nothing has started yet today — check in later.</div>',
+                        unsafe_allow_html=True)
+        else:
+            labels = {i["key"]: ("👥 " if i["kind"] == "meeting" else "🧑‍🔬 ") + i["label"] for i in due}
+            picked = st.pills("Done today", list(labels), selection_mode="multi", format_func=lambda k: labels[k],
+                              default=[k for k in labels if marks.get(k) == "done"],
+                              key=f"checkin_{t.date()}_{ss.get('checkin_ver', 0)}", label_visibility="collapsed")
+            st.caption("Selected = done ✓ · not selected = skipped ✗ · or say “Agent, I finished research work”")
+            if st.button("💾 Save today's check-in", use_container_width=True, type="primary"):
+                try:
+                    progress.mark({k: ("done" if k in picked else "skipped") for k in labels}, due)
+                    check_marks.clear()
+                    ss.checkin_ver = ss.get("checkin_ver", 0) + 1
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Couldn't save: {str(e)[:200]}")
+        if later:
+            st.caption("Later today: " + " · ".join(i["label"] for i in later[:4]))
+
+    with c7, st.container(key="card_next"):
+        nxt = upcoming[:4]
+        coming = "".join(
             f'<div class="kps-item"><div class="kps-ico">{"🟦" if e["calendar"] == "outlook" else "🟩"}</div>'
             f'<div><b>{ui.esc(e["title"])}</b><small>{e["start"].astimezone(tz()):%a %d %b} · '
             f'{fmt_time(e["start"])}</small></div></div>' for e in nxt) or '<div class="kps-empty">No meetings in the next 7 days.</div>'
-        goal = int(config.get("WEEKLY_LOG_GOAL", 5))
-        st.markdown(ui.card_head("🎯", "Today's Focus", "coming up") + focus
-                    + ui.ring(len(entries), goal, "Weekly PhD log goal", f"{len(entries)} of {goal} notes this week"),
-                    unsafe_allow_html=True)
+        st.markdown(ui.card_head("📌", "Coming up", "meetings") + coming, unsafe_allow_html=True)
 
 # ------------------------------------------------------------------ assistant
 

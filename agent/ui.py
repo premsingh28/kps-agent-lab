@@ -217,6 +217,42 @@ def log_rows(entries):
     return "".join(f'<div class="kps-log"><small>{esc(e["date"][5:])}</small>{esc(e["entry"])}</div>' for e in entries)
 
 
+def score_ring(pct, label, sub):
+    pct = pct or 0
+    colour = TEAL if pct >= 70 else ("#d99a2b" if pct >= 40 else ORANGE)
+    return (f'<div class="kps-focus"><div class="kps-ring" style="width:92px;height:92px;'
+            f'background:conic-gradient({colour} {pct}%, #dfe8e6 0)"><span style="width:72px;height:72px;'
+            f'font-size:1.35rem">{pct}%</span></div><div><b style="color:{TEAL};font-size:1.1rem">{esc(label)}</b><br>'
+            f'<small style="color:{MUTED}">{esc(sub)}</small></div></div>')
+
+
+def score_bars(rows):
+    """rows: (label, pct or None, detail)."""
+    out = ""
+    for label, pct, detail in rows:
+        width = pct if pct is not None else 0
+        shown = f"{pct}%" if pct is not None else "—"
+        out += (f'<div style="margin-top:9px"><div style="display:flex;justify-content:space-between;font-size:.88rem">'
+                f'<b style="color:{TEXT}">{esc(label)}</b><span style="color:{MUTED}">{esc(detail)} · '
+                f'<b style="color:{TEAL}">{shown}</b></span></div><div style="height:9px;border-radius:9px;'
+                f'background:#ebe6dc;margin-top:4px"><div style="height:9px;border-radius:9px;width:{width}%;'
+                f'background:linear-gradient(90deg,{TEAL},{TEAL2})"></div></div></div>')
+    return out
+
+
+def trend(points):
+    """points: (date, pct or None) for 7 days -> small bar chart."""
+    bars = ""
+    for d, p in points:
+        h = max(4, int((p or 0) * 0.7))
+        bars += (f'<div style="flex:1;text-align:center"><div style="height:74px;display:flex;align-items:flex-end;'
+                 f'justify-content:center"><div title="{esc(p) if p is not None else "no plan"}" style="width:62%;'
+                 f'height:{h}px;border-radius:6px 6px 2px 2px;background:{TEAL if p is not None else "#e5dfd4"}">'
+                 f'</div></div><div style="font-size:.72rem;color:{MUTED};margin-top:3px">{d:%a}</div>'
+                 f'<div style="font-size:.7rem;color:{TEAL};font-weight:700">{"" if p is None else str(p) + "%"}</div></div>')
+    return f'<div style="display:flex;gap:4px;margin-top:10px">{bars}</div>'
+
+
 def ring(done, goal, label, sub):
     pct = min(100, round(100 * done / goal)) if goal else 0
     return (f'<div class="kps-focus"><div class="kps-ring" style="background:conic-gradient({TEAL} {pct}%, #dfe8e6 0)">'

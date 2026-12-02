@@ -173,6 +173,23 @@ class RuleBrain:
             r = run("log_phd_progress", entry=m.group(1).strip())
             return ("Saved to your PhD log." if r.get("saved") else f"Couldn't save: {r.get('error')}"), actions
 
+        if re.search(r"\b(score|performance|how am i doing|how did i do|focus)\b", low):
+            r = run("get_scores")
+            if "error" in r:
+                return f"I couldn't work out your score: {r['error']}", actions
+            n = r.get("not_checked_in") or 0
+            extra = f" {n} item{'s are' if n != 1 else ' is'} not checked in yet." if n else ""
+            return r["summary"] + extra, actions
+
+        m = re.search(r"\b(finished|completed|did|done with|attended|skipped|missed)\b\s*(.+)", low)
+        if m and not re.search(r"\b(book|schedule|what|when)\b", low):
+            status = "skipped" if m.group(1) in ("skipped", "missed") else "done"
+            r = run("check_in", items=m.group(2), status=status)
+            if "error" in r:
+                today = "; ".join(r.get("today_items", [])[:6]) or "nothing planned"
+                return f"I couldn't match that to today's plan. Today you have: {today}.", actions
+            return f"Marked {status}: " + "; ".join(r["marked"]) + ".", actions
+
         if re.search(r"\b(weekly update|progress update|update for my (guide|advisor)|what did i do|summary)\b", low):
             r = run("get_phd_progress", days=7)
             entries = r.get("entries", [])

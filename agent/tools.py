@@ -1,7 +1,7 @@
 """The actions the AI brain is allowed to take. Same tools work with any brain."""
 from datetime import datetime, time, timedelta
 
-from . import config, forms, google_cal, outlook_cal, outlook_ics, phd_log
+from . import config, forms, google_cal, outlook_cal, outlook_ics, phd_log, progress
 from .timeutil import fmt, fmt_time, now, parse, tz
 
 CALENDARS = {"google": google_cal, "outlook": outlook_cal}
@@ -196,6 +196,33 @@ def lookup_contact(name):
     return {"found": True, "matches": matches}
 
 
+def _today_items():
+    start = datetime.combine(now().date(), time.min, tz())
+    events, _ = _collect(start, start + timedelta(days=1))
+    return progress.items_from_events(events)
+
+
+def check_in(items, status="done"):
+    """Mark today's timetable blocks / meetings as done or skipped, e.g. items='research work and guide meeting'."""
+    status = "skipped" if str(status).lower().startswith(("skip", "miss", "no")) else "done"
+    today = _today_items()
+    found = progress.match(items, today)
+    if not found:
+        return {"error": "Couldn't match that to today's plan.", "today_items": [i["label"] for i in today]}
+    progress.mark({i["key"]: status for i in found}, today)
+    return {"marked": [i["label"] for i in found], "status": status}
+
+
+def get_scores():
+    """Focus Score and work / meeting / PhD-log scores for the last 7 days."""
+    start = datetime.combine(now().date() - timedelta(days=6), time.min, tz())
+    events, _ = _collect(start, start + timedelta(days=7))
+    res = progress.scores(progress.items_from_events(events), progress.load(14), len(phd_log.get_entries(7)),
+                          int(config.get("WEEKLY_LOG_GOAL", 5)))
+    return {"overall": res["overall"], "work": res["work"], "meetings": res["meeting"], "tasks": res["task"],
+            "phd_log": res["log"], "not_checked_in": res["unmarked"], "summary": progress.summary(res)}
+
+
 def log_phd_progress(entry, project=""):
     return phd_log.add_entry(entry, project)
 
@@ -206,7 +233,8 @@ def get_phd_progress(days=7):
 
 
 FUNCS = {f.__name__: f for f in (list_events, find_free_slots, create_event, reschedule_event,
-                                 cancel_event, lookup_contact, log_phd_progress, get_phd_progress)}
+                                 cancel_event, lookup_contact, log_phd_progress, get_phd_progress,
+                                 check_in, get_scores)}
 
 _dt = "ISO date-time in the user's timezone, e.g. 2026-12-03T15:00"
 TOOL_SPECS = [
@@ -262,6 +290,14 @@ TOOL_SPECS = [
          "required": ["entry"]}},
     {"name": "get_phd_progress", "description": "Read PhD progress notes from the last N days.",
      "parameters": {"type": "object", "properties": {"days": {"type": "integer"}}, "required": []}},
+    {"name": "check_in", "description": "Mark today's timetable blocks or meetings as done or skipped "
+                                        "(\"I finished research work and attended the guide meeting\").",
+     "parameters": {"type": "object", "properties": {
+         "items": {"type": "string", "description": "What the user did/skipped, in their words"},
+         "status": {"type": "string", "enum": ["done", "skipped"]}},
+         "required": ["items"]}},
+    {"name": "get_scores", "description": "The user's Focus Score and work, meeting, task and PhD-log scores for the last 7 days.",
+     "parameters": {"type": "object", "properties": {}, "required": []}},
 ]
 
 
