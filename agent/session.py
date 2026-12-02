@@ -8,7 +8,10 @@ three are saved in a hidden app-only file in THEIR Google Drive, never on our si
 import json
 import time
 
-import streamlit as st
+try:
+    import streamlit as st
+except ImportError:  # running outside the website (e.g. the notification timer)
+    st = None
 
 USER_SETTING_KEYS = ("GEMINI_API_KEY", "OUTLOOK_ICS_URL", "PHD_SHEET_ID")
 
@@ -21,6 +24,8 @@ def _secret(key, default=None):
 
 
 def public_mode():
+    if st is None:
+        return False
     return str(_secret("PUBLIC_MODE", "false")).lower() in ("1", "true", "yes")
 
 

@@ -1,0 +1,30 @@
+name: KPS Agent notifications
+
+# Every 5 minutes: send due reminders to the owner's ntfy topic.
+# Runs ONLY in the public repo (unlimited free minutes); it is skipped in the private repo.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: kps-notify
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    if: github.repository == 'premsingh28/kps-agent-lab'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-notify.txt
+      - run: pip install -q -r requirements-notify.txt
+      - name: Send due notifications
+        env:
+          KPS_SECRETS: ${{ secrets.KPS_SECRETS }}
+        run: python notify_cron.py
