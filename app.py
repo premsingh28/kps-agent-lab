@@ -7,7 +7,7 @@ from datetime import date, datetime, time, timedelta
 import streamlit as st
 
 from agent import brain as brain_mod
-from agent import basic, calview, config, handsfree, phd_log, session, tools, ui, voice
+from agent import basic, calview, config, handsfree, phd_log, session, timetable, tools, ui, voice
 from agent.timeutil import fmt_time, now, tz
 
 st.set_page_config(page_title="KPS Agent", page_icon="🎓", layout="wide", initial_sidebar_state="collapsed")
@@ -240,7 +240,8 @@ QUICK = {
 WEEKLY_PROMPT = QUICK["✍️ Weekly PhD update"]
 ss.setdefault("chip_key", 0)
 
-tab_home, tab_chat, tab_today, tab_log = st.tabs(["🏠 Home", "🎤 Ask", "📅 Calendar", "📝 Log"])
+tab_home, tab_chat, tab_today, tab_plan, tab_log = st.tabs(
+    ["🏠 Home", "🎤 Ask", "📅 Calendar", "🗓️ Plan", "📝 Log"])
 
 # ------------------------------------------------------------------ home dashboard
 with tab_home:
@@ -252,7 +253,7 @@ with tab_home:
         week_ev = []
     today_ev = [e for e in week_ev if e["start"].astimezone(tz()).date() == t.date()
                 or (e["all_day"] and e["start"].date() <= t.date() < e["end"].date())]
-    upcoming = [e for e in week_ev if not e["all_day"] and e["end"] > t]
+    upcoming = [e for e in week_ev if not e["all_day"] and e["end"] > t and not e.get("timetable")]  # meetings only
 
     c1, c2, c3 = st.columns(3, gap="medium")
     with c1, st.container(key="card_cal"):
@@ -516,6 +517,78 @@ with tab_today:
 
 
 # ------------------------------------------------------------------ PhD log
+with tab_plan:
+    st.markdown("### 🗓️ My timetable")
+    st.caption("Fill in your daily routine once. Tap **Save + add to my calendar** and each row becomes a repeating "
+               "event in Google Calendar. Change anything and tap it again — the old timetable is replaced. "
+               "Only timetable events are ever changed, never your meetings.")
+    if "google" not in tools.connected():
+        st.info("Connect Google Calendar first.")
+    else:
+        tt_key = f"tt_{session.user_key()}"
+        if tt_key not in ss:
+            try:
+                saved_rows = timetable.load()
+            except Exception as e:
+                saved_rows = []
+                st.warning(f"Couldn't load your saved timetable: {str(e)[:200]}")
+            ss[tt_key] = saved_rows or timetable.EXAMPLE
+            ss[tt_key + "_example"] = not saved_rows
+        if ss.get(tt_key + "_example"):
+            st.info("👇 This is an **example** — change the activities and times to your own routine. "
+                    "Tap the last empty row to add more; tick a row and press Delete to remove it.")
+        import pandas as pd
+
+        edited = st.data_editor(
+            pd.DataFrame(ss[tt_key], columns=timetable.HEADER),
+            num_rows="dynamic", hide_index=True, use_container_width=True, key=f"{tt_key}_editor",
+            column_config={
+                "Activity": st.column_config.TextColumn("Activity", required=True, width="medium"),
+                "Days": st.column_config.SelectboxColumn("Days", options=timetable.DAY_OPTIONS, required=True,
+                                                         default="Weekdays (Mon–Fri)"),
+                "Start": st.column_config.TimeColumn("Start", format="h:mm a", step=300, required=True),
+                "End": st.column_config.TimeColumn("End", format="h:mm a", step=300, required=True),
+                "Alert": st.column_config.CheckboxColumn("🔔 15-min alert", default=False),
+            })
+        rows = edited.to_dict("records")
+        valid = timetable.clean(rows)
+        if len(valid) < len([r for r in rows if str(r.get("Activity") or "").strip()]):
+            st.caption("⚠️ Some rows are incomplete or end before they start — they will be skipped.")
+
+        week_start = now().date() - timedelta(days=now().date().weekday())
+        st.markdown("##### Preview of your week")
+        st.html(calview.week_html(timetable.preview_events(valid, week_start), week_start, days=7,
+                                  start_hour=6, end_hour=22))
+        try:
+            others, _ = raw_events(now().date().isoformat(), 7)
+            overlaps = timetable.clashes(valid, [e for e in others if not e.get("timetable")])
+        except Exception:
+            overlaps = []
+        if overlaps:
+            st.warning("These blocks overlap meetings already in your calendar (they'll still be added):\n\n- "
+                       + "\n- ".join(overlaps[:8]))
+
+        c1, c2 = st.columns(2)
+        if c1.button("💾 Save + add to my calendar", type="primary", use_container_width=True, disabled=not valid):
+            with st.spinner("Adding your timetable to Google Calendar…"):
+                try:
+                    saved_rows = timetable.save(valid)
+                    res = timetable.apply(saved_rows)
+                    ss[tt_key] = saved_rows
+                    ss[tt_key + "_example"] = False
+                    raw_events.clear()
+                    st.success(f"✅ Added {res['created']} repeating blocks to your calendar"
+                               + (f" (replaced {res['removed']} old ones)." if res["removed"] else "."))
+                except Exception as e:
+                    st.error(f"Couldn't add the timetable: {str(e)[:300]}")
+        if c2.button("🗑️ Remove timetable from calendar", use_container_width=True):
+            try:
+                n = timetable.remove()
+                raw_events.clear()
+                st.success(f"Removed {n} timetable blocks from your calendar. Your meetings were not touched.")
+            except Exception as e:
+                st.error(f"Couldn't remove: {str(e)[:300]}")
+
 with tab_log:
     with st.form("log_form", clear_on_submit=True):
         entry = st.text_area("What did you work on?", placeholder="e.g. Ran 5 simulations for chapter 3; results look stable.")

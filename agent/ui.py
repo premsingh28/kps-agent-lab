@@ -148,8 +148,8 @@ html {{font-size:18px;}}
 .kps-ico {{width:40px; height:40px; font-size:1.15rem;}}
 .kps-log, .kps-empty, .kps-reply {{font-size:1rem;}}
 .stTabs [data-testid="stTab"] p {{font-size:1.02rem;}}
-@media (max-width:640px) {{ .stTabs [data-testid="stTab"] p {{font-size:.9rem;}}
-  .stTabs [data-testid="stTab"] {{padding:8px 2px !important;}} }}
+@media (max-width:640px) {{ .stTabs [data-testid="stTab"] p {{font-size:.78rem;}}
+  .stTabs [data-testid="stTab"] {{padding:8px 1px !important;}} }}
 .kps-ch {{white-space:nowrap;}}
 .kps-ch small {{overflow:hidden; text-overflow:ellipsis;}}
 [data-testid="stPills"] button p {{font-size:.98rem;}}

@@ -1,0 +1,192 @@
+"""Weekly timetable / daily routine.
+
+Saved as a "Timetable" tab inside the person's own "PhD Progress Log" Google Sheet, and turned into
+repeating Google Calendar events. Every event KPS Agent makes for the timetable is tagged
+(extendedProperties.private.kps = "timetable"), so "Add to calendar" can replace them cleanly and
+"Remove" deletes only timetable events — never other meetings.
+"""
+from datetime import date, datetime, time, timedelta
+
+from . import config, google_cal
+from .timeutil import now, tz
+
+DAYS = {  # label -> (RRULE BYDAY list, weekday numbers)
+    "Every day": (None, [0, 1, 2, 3, 4, 5, 6]),
+    "Weekdays (Mon–Fri)": ("MO,TU,WE,TH,FR", [0, 1, 2, 3, 4]),
+    "Weekends": ("SA,SU", [5, 6]),
+    "Mon, Wed, Fri": ("MO,WE,FR", [0, 2, 4]),
+    "Tue, Thu": ("TU,TH", [1, 3]),
+    "Mon": ("MO", [0]), "Tue": ("TU", [1]), "Wed": ("WE", [2]), "Thu": ("TH", [3]),
+    "Fri": ("FR", [4]), "Sat": ("SA", [5]), "Sun": ("SU", [6]),
+}
+DAY_OPTIONS = list(DAYS)
+TAB = "Timetable"
+HEADER = ["Activity", "Days", "Start", "End", "Alert"]
+TAG = {"kps": "timetable"}
+
+EXAMPLE = [
+    {"Activity": "Morning walk / exercise", "Days": "Every day", "Start": time(7, 0), "End": time(7, 30), "Alert": False},
+    {"Activity": "Research work (lab)", "Days": "Weekdays (Mon–Fri)", "Start": time(9, 30), "End": time(13, 0), "Alert": True},
+    {"Activity": "Lunch", "Days": "Every day", "Start": time(13, 0), "End": time(14, 0), "Alert": False},
+    {"Activity": "Writing / analysis", "Days": "Weekdays (Mon–Fri)", "Start": time(14, 0), "End": time(17, 0), "Alert": True},
+    {"Activity": "Plan tomorrow + PhD log", "Days": "Weekdays (Mon–Fri)", "Start": time(17, 0), "End": time(17, 30), "Alert": False},
+]
+
+
+def _t(value):
+    if isinstance(value, time):
+        return value
+    if isinstance(value, datetime):
+        return value.time()
+    try:
+        return time.fromisoformat(str(value).strip()[:5])
+    except ValueError:
+        return None
+
+
+def clean(rows):
+    """Keep only complete, valid rows."""
+    out = []
+    for r in rows or []:
+        act = str(r.get("Activity") or "").strip()
+        s, e = _t(r.get("Start")), _t(r.get("End"))
+        days = r.get("Days") if r.get("Days") in DAYS else None
+        if act and s and e and days and e > s:
+            out.append({"Activity": act, "Days": days, "Start": s, "End": e, "Alert": bool(r.get("Alert"))})
+    return out
+
+
+# ------------------------------------------------------------------ storage (person's own sheet)
+def _sheets():
+    return google_cal.service("sheets", "v4")
+
+
+def _sheet_id():
+    sid = config.get("PHD_SHEET_ID")
+    if not sid:
+        raise RuntimeError("Your PhD Progress Log sheet isn't set up yet.")
+    return sid
+
+
+def _ensure_tab():
+    sid = _sheet_id()
+    meta = _sheets().spreadsheets().get(spreadsheetId=sid, fields="sheets.properties.title").execute()
+    if TAB not in [s["properties"]["title"] for s in meta.get("sheets", [])]:
+        _sheets().spreadsheets().batchUpdate(
+            spreadsheetId=sid, body={"requests": [{"addSheet": {"properties": {"title": TAB}}}]}).execute()
+    return sid
+
+
+def load():
+    """Saved timetable rows, or [] if none yet."""
+    sid = _ensure_tab()
+    values = _sheets().spreadsheets().values().get(spreadsheetId=sid, range=f"{TAB}!A1:E200").execute().get("values", [])
+    rows = []
+    for v in values[1:]:
+        v = list(v) + [""] * (5 - len(v))
+        rows.append({"Activity": v[0], "Days": v[1], "Start": _t(v[2]), "End": _t(v[3]),
+                     "Alert": str(v[4]).strip().lower() in ("yes", "true", "1")})
+    return clean(rows)
+
+
+def save(rows):
+    rows = clean(rows)
+    sid = _ensure_tab()
+    body = [HEADER] + [[r["Activity"], r["Days"], r["Start"].strftime("%H:%M"), r["End"].strftime("%H:%M"),
+                        "yes" if r["Alert"] else "no"] for r in rows]
+    _sheets().spreadsheets().values().clear(spreadsheetId=sid, range=f"{TAB}!A1:E200").execute()
+    _sheets().spreadsheets().values().update(spreadsheetId=sid, range=f"{TAB}!A1", valueInputOption="RAW",
+                                             body={"values": body}).execute()
+    return rows
+
+
+# ------------------------------------------------------------------ calendar
+def _first_day(weekdays, start_from):
+    for i in range(7):
+        d = start_from + timedelta(days=i)
+        if d.weekday() in weekdays:
+            return d
+    return start_from
+
+
+def _body(row, start_from):
+    byday, weekdays = DAYS[row["Days"]]
+    day = _first_day(weekdays, start_from)
+    s = datetime.combine(day, row["Start"], tz())
+    e = datetime.combine(day, row["End"], tz())
+    rule = "RRULE:FREQ=DAILY" if byday is None else f"RRULE:FREQ=WEEKLY;BYDAY={byday}"
+    minutes = int(config.get("REMINDER_MINUTES", 15))
+    return {
+        "summary": row["Activity"],
+        "description": "Daily timetable (added by KPS Agent).",
+        "start": {"dateTime": s.isoformat(), "timeZone": str(tz())},
+        "end": {"dateTime": e.isoformat(), "timeZone": str(tz())},
+        "recurrence": [rule],
+        "reminders": {"useDefault": False,
+                      "overrides": [{"method": "popup", "minutes": minutes}] if row["Alert"] else []},
+        "transparency": "opaque",
+        "colorId": "7",  # peacock / teal in Google Calendar
+        "extendedProperties": {"private": dict(TAG)},
+    }
+
+
+def _tagged_series():
+    items, token = [], None
+    while True:
+        resp = google_cal.service().events().list(
+            calendarId="primary", privateExtendedProperty="kps=timetable", singleEvents=False,
+            showDeleted=False, maxResults=250, pageToken=token).execute()
+        items += [i for i in resp.get("items", []) if i.get("status") != "cancelled"]
+        token = resp.get("nextPageToken")
+        if not token:
+            return items
+
+
+def remove():
+    """Delete only the timetable events KPS Agent created. Returns how many series were removed."""
+    series = _tagged_series()
+    for ev in series:
+        google_cal.service().events().delete(calendarId="primary", eventId=ev["id"]).execute()
+    return len(series)
+
+
+def apply(rows, start_from=None):
+    """Replace the calendar timetable with these rows. Returns a summary."""
+    rows = clean(rows)
+    start_from = start_from or now().date()
+    removed = remove()
+    created = 0
+    for r in rows:
+        google_cal.service().events().insert(calendarId="primary", body=_body(r, start_from)).execute()
+        created += 1
+    return {"created": created, "removed": removed}
+
+
+def preview_events(rows, first_day):
+    """Fake event dicts for the week preview (no calendar calls)."""
+    out = []
+    for i, r in enumerate(clean(rows)):
+        for d in range(7):
+            day = first_day + timedelta(days=d)
+            if day.weekday() in DAYS[r["Days"]][1]:
+                out.append({"calendar": "google", "id": f"tt{i}{d}", "title": r["Activity"], "all_day": False,
+                            "start": datetime.combine(day, r["Start"], tz()),
+                            "end": datetime.combine(day, r["End"], tz()),
+                            "location": "", "meeting_link": "", "link": "", "attendees": []})
+    return out
+
+
+def clashes(rows, other_events):
+    """Timetable blocks that overlap other (non-timetable) events in the given list."""
+    found = []
+    for r in clean(rows):
+        for ev in other_events:
+            if ev["all_day"]:
+                continue
+            s = ev["start"].astimezone(tz())
+            if s.weekday() in DAYS[r["Days"]][1]:
+                bs = datetime.combine(s.date(), r["Start"], tz())
+                be = datetime.combine(s.date(), r["End"], tz())
+                if bs < ev["end"] and be > ev["start"]:
+                    found.append(f"“{r['Activity']}” overlaps “{ev['title']}” on {s:%a %d %b}")
+    return found

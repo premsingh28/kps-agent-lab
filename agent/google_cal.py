@@ -58,6 +58,7 @@ def _event(item):
         "meeting_link": item.get("hangoutLink", ""),
         "link": item.get("htmlLink", ""),
         "attendees": [a.get("email") for a in item.get("attendees", [])],
+        "timetable": (item.get("extendedProperties", {}).get("private", {}).get("kps") == "timetable"),
     }
 
 
