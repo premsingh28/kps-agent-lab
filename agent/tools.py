@@ -395,8 +395,8 @@ TOOL_SPECS = [
     {"name": "get_scores", "description": "The user's Focus Score and work, meeting, task and PhD-log scores for the last 7 days.",
      "parameters": {"type": "object", "properties": {}, "required": []}},
     {"name": "timetable_update",
-     "description": "Add, change or remove ONE block of the user's daily timetable/routine (Plan tab). Reminders are "
-                    "sent on time through a hidden 'KPS Timetable' Google calendar, updated automatically. "
+     "description": "Add, change or remove ONE block of the user's daily timetable/routine (Plan tab). It is kept in "
+                    "KPS Agent only (never in Google Calendar); reminders come from the app. "
                     "For several blocks, call it once per block.",
      "parameters": {"type": "object", "properties": {
          "action": {"type": "string", "enum": ["add", "change", "remove"]},

@@ -197,8 +197,13 @@ def apply(rows, start_from=None, calendar_id=None):
 
 
 def sync(rows):
-    """Save → reminders: keep the hidden reminder calendar in step with the saved timetable."""
-    return apply(rows)
+    """Optional: mirror the timetable into the 'KPS Timetable' Google calendar for on-time reminders.
+    OFF by default — the owner chose to keep the timetable out of Google Calendar completely
+    (set TIMETABLE_IN_GOOGLE = true in secrets to turn it back on)."""
+    rows = clean(rows)
+    if str(config.get("TIMETABLE_IN_GOOGLE", "false")).lower() not in ("1", "true", "yes"):
+        return {"created": 0, "removed": 0, "alerts": sum(1 for r in rows if r["Alert"]), "google": False}
+    return {**apply(rows), "google": True}
 
 
 def events_for(rows, first_day, days=7):

@@ -280,9 +280,11 @@ def show_header():
 
 show_header()
 handsfree.render(ss.handsfree)
-# Timetable reminders now come from the hidden "KPS Timetable" Google calendar (exact, works when closed),
-# so the in-app reminder banner is switched off to avoid double alerts. notify.py stays for possible future use.
-notify.render([], speak=ss.speak)
+# Timetable reminders come from the app (the owner chose to keep the timetable out of Google Calendar).
+# If TIMETABLE_IN_GOOGLE is turned on, Google sends them instead, so the app stays quiet to avoid doubles.
+_in_google = str(config.get("TIMETABLE_IN_GOOGLE", "false")).lower() in ("1", "true", "yes")
+notify.render([] if _in_google else timetable.alerts(tt_rows(), int(config.get("REMINDER_MINUTES", 15))),
+              speak=ss.speak)
 
 QUICK = {
     "📅 Today": "What's on my calendar today?",
@@ -661,9 +663,9 @@ with tab_today:
 # ------------------------------------------------------------------ PhD log
 with tab_plan:
     st.markdown("### 🗓️ My timetable")
-    st.caption("Fill in your daily routine and tap **Save**. It shows in orange in KPS Agent's Calendar and Home, "
-               "counts for your scores, and you get a reminder 15 minutes before every block with 🔔 ticked — "
-               "on time, even when KPS Agent is closed.")
+    st.caption("Fill in your daily routine and tap **Save**. It stays **inside KPS Agent only**, shows in orange in "
+               "the Calendar and Home, counts for your scores, and KPS Agent reminds you 15 minutes before every "
+               "block with 🔔 ticked.")
     if "google" not in tools.connected():
         st.info("Connect Google Calendar first (your timetable is stored in your own Google Sheet).")
     else:
@@ -717,14 +719,14 @@ with tab_plan:
                     ss[tt_key + "_example"] = False
                     tt_rows.clear()
                     res = timetable.sync(saved_rows)
-                    st.success(f"✅ Saved {len(saved_rows)} blocks. "
-                               + (f"🔔 {res['alerts']} will remind you 15 minutes before — exactly on time, even with "
-                                  f"KPS Agent closed (from the Google Calendar app, hidden “KPS Timetable” calendar)."
+                    st.success(f"✅ Saved {len(saved_rows)} blocks in KPS Agent. "
+                               + (f"🔔 {res['alerts']} will remind you 15 minutes before."
                                   if res["alerts"] else "Tick 🔔 on a row to get a reminder for it."))
                 except Exception as e:
                     st.error(f"Couldn't save: {str(e)[:300]}")
-        st.caption("🔔 Reminders come from the **Google Calendar app** (keep its notifications on). The timetable "
-                   "sits in a separate **“KPS Timetable”** calendar that is hidden from your main calendar view.")
+        st.caption("🔔 Reminders come from **KPS Agent itself** while it is open (on screen or recently in the "
+                   "background) — tap **🔔 Turn on reminders** at the bottom right once. Nothing is added to "
+                   "Google Calendar.")
 
         # Clean-up: earlier versions put the timetable into Google Calendar.
         old = old_timetable_count(session.user_key())
