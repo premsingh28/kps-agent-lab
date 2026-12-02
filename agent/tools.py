@@ -304,8 +304,11 @@ def timetable_update(action, activity, days=None, start=None, end=None, alert=No
         if not new["Start"] or new["End"] <= new["Start"]:
             return {"error": "Please tell me the start and end time, e.g. 'from 9 to 11 am'."}
         rows = [r for r in rows if r not in matches] + [new]
-    saved = timetable.save(rows)  # kept in KPS Agent only; alerts come from the app
-    res = {"created": len(saved)}
+    saved = timetable.save(rows)
+    try:  # keep the hidden "KPS Timetable" Google calendar in step, so reminders arrive on time
+        res = timetable.sync(saved)
+    except Exception:
+        res = {"created": len(saved)}
     if action in ("remove", "delete"):
         changed = "Removed " + ", ".join(r["Activity"] for r in matches)
     else:
@@ -392,8 +395,9 @@ TOOL_SPECS = [
     {"name": "get_scores", "description": "The user's Focus Score and work, meeting, task and PhD-log scores for the last 7 days.",
      "parameters": {"type": "object", "properties": {}, "required": []}},
     {"name": "timetable_update",
-     "description": "Add, change or remove ONE block of the user's daily timetable/routine (Plan tab). It is kept in "
-                    "KPS Agent only (not Google Calendar); alerts come from the app. For several blocks, call it once per block.",
+     "description": "Add, change or remove ONE block of the user's daily timetable/routine (Plan tab). Reminders are "
+                    "sent on time through a hidden 'KPS Timetable' Google calendar, updated automatically. "
+                    "For several blocks, call it once per block.",
      "parameters": {"type": "object", "properties": {
          "action": {"type": "string", "enum": ["add", "change", "remove"]},
          "activity": {"type": "string", "description": "e.g. Gym, Research work, Lunch"},

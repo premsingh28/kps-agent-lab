@@ -118,7 +118,7 @@ def _body(row, start_from):
     minutes = int(config.get("REMINDER_MINUTES", 15))
     return {
         "summary": row["Activity"],
-        "description": "Daily timetable (added by KPS Agent).",
+        "description": "From your KPS Agent timetable (edit it in KPS Agent → Plan).",
         "start": {"dateTime": s.isoformat(), "timeZone": str(tz())},
         "end": {"dateTime": e.isoformat(), "timeZone": str(tz())},
         "recurrence": [rule],
@@ -130,11 +130,11 @@ def _body(row, start_from):
     }
 
 
-def _tagged_series():
+def _tagged_series(calendar_id="primary"):
     items, token = [], None
     while True:
         resp = google_cal.service().events().list(
-            calendarId="primary", privateExtendedProperty="kps=timetable", singleEvents=False,
+            calendarId=calendar_id, privateExtendedProperty="kps=timetable", singleEvents=False,
             showDeleted=False, maxResults=250, pageToken=token).execute()
         items += [i for i in resp.get("items", []) if i.get("status") != "cancelled"]
         token = resp.get("nextPageToken")
@@ -142,24 +142,63 @@ def _tagged_series():
             return items
 
 
-def remove():
-    """Delete only the timetable events KPS Agent created. Returns how many series were removed."""
-    series = _tagged_series()
+def remove(calendar_id="primary"):
+    """Delete only timetable events KPS Agent created in that calendar. Returns how many series were removed."""
+    series = _tagged_series(calendar_id)
     for ev in series:
-        google_cal.service().events().delete(calendarId="primary", eventId=ev["id"]).execute()
+        google_cal.service().events().delete(calendarId=calendar_id, eventId=ev["id"]).execute()
     return len(series)
 
 
-def apply(rows, start_from=None):
-    """Replace the calendar timetable with these rows. Returns a summary."""
+# ---- the separate, hidden "KPS Timetable" calendar: Google sends the reminders, exactly on time
+CAL_NAME = "KPS Timetable"
+
+
+def reminder_calendar(create=True):
+    """Id of the person's 'KPS Timetable' calendar; created (hidden from the main view) if missing."""
+    svc = google_cal.service()
+    token = None
+    while True:
+        resp = svc.calendarList().list(minAccessRole="owner", pageToken=token).execute()
+        for c in resp.get("items", []):
+            if c.get("summary") == CAL_NAME:
+                return c["id"]
+        token = resp.get("nextPageToken")
+        if not token:
+            break
+    if not create:
+        return None
+    cal = svc.calendars().insert(body={
+        "summary": CAL_NAME, "timeZone": str(tz()),
+        "description": "Your daily timetable from KPS Agent, used only for on-time reminders. "
+                       "Edit it in KPS Agent → Plan (changes here are replaced)."}).execute()
+    import time as _time
+
+    for _ in range(4):  # hide it from the main calendar view (Google needs a moment after creating it)
+        try:
+            _time.sleep(1.5)
+            svc.calendarList().patch(calendarId=cal["id"], body={"selected": False, "colorId": "6"}).execute()
+            if not svc.calendarList().get(calendarId=cal["id"]).execute().get("selected"):
+                break
+        except Exception:
+            pass
+    return cal["id"]
+
+
+def apply(rows, start_from=None, calendar_id=None):
+    """Make the 'KPS Timetable' calendar match these rows (old copies replaced). Returns a summary."""
     rows = clean(rows)
     start_from = start_from or now().date()
-    removed = remove()
-    created = 0
+    cal = calendar_id or reminder_calendar()
+    removed = remove(cal)
     for r in rows:
-        google_cal.service().events().insert(calendarId="primary", body=_body(r, start_from)).execute()
-        created += 1
-    return {"created": created, "removed": removed}
+        google_cal.service().events().insert(calendarId=cal, body=_body(r, start_from)).execute()
+    return {"created": len(rows), "removed": removed, "alerts": sum(1 for r in rows if r["Alert"])}
+
+
+def sync(rows):
+    """Save → reminders: keep the hidden reminder calendar in step with the saved timetable."""
+    return apply(rows)
 
 
 def events_for(rows, first_day, days=7):
