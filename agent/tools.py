@@ -1,7 +1,10 @@
 """The actions the AI brain is allowed to take. Same tools work with any brain."""
 from datetime import datetime, time, timedelta
 
-from . import config, forms, google_cal, outlook_cal, outlook_ics, phd_log, progress
+import re
+from datetime import date
+
+from . import config, forms, google_cal, outlook_cal, outlook_ics, phd_log, progress, timetable
 from .timeutil import fmt, fmt_time, now, parse, tz
 
 CALENDARS = {"google": google_cal, "outlook": outlook_cal}
@@ -223,6 +226,87 @@ def get_scores():
             "phd_log": res["log"], "not_checked_in": res["unmarked"], "summary": progress.summary(res)}
 
 
+def days_from_words(text):
+    """'every day' / 'weekdays' / 'monday wednesday friday' -> a timetable Days option."""
+    t = str(text or "").lower()
+    if t in [o.lower() for o in timetable.DAY_OPTIONS]:
+        return next(o for o in timetable.DAY_OPTIONS if o.lower() == t)
+    if re.search(r"every ?day|daily|all days|each day", t):
+        return "Every day"
+    if re.search(r"weekday|monday to friday|mon(day)? ?- ?fri", t):
+        return "Weekdays (Mon–Fri)"
+    if "weekend" in t:
+        return "Weekends"
+    found = [d for d in ("mon", "tue", "wed", "thu", "fri", "sat", "sun") if re.search(r"\b" + d, t)]
+    if found == ["mon", "wed", "fri"]:
+        return "Mon, Wed, Fri"
+    if found == ["tue", "thu"]:
+        return "Tue, Thu"
+    if len(found) == 1:
+        return found[0].capitalize()
+    return None
+
+
+def _clock(value):
+    """'15:00', '3 pm', '3:30pm', '9' -> time."""
+    if not value:
+        return None
+    s = str(value).strip().lower().replace(".", "")
+    m = re.match(r"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$", s)
+    if not m:
+        return None
+    h, mi = int(m.group(1)), int(m.group(2) or 0)
+    if m.group(3) == "pm" and h < 12:
+        h += 12
+    if m.group(3) == "am" and h == 12:
+        h = 0
+    return time(min(h, 23), min(mi, 59))
+
+
+def _find_rows(rows, activity):
+    a = str(activity or "").lower().strip()
+    return [r for r in rows if a and (a in r["Activity"].lower() or r["Activity"].lower() in a)]
+
+
+def timetable_show():
+    rows = timetable.load()
+    return {"timetable": [f"{r['Activity']}: {r['Days']}, {r['Start']:%I:%M %p}-{r['End']:%I:%M %p}"
+                          + (" (alert)" if r["Alert"] else "") for r in rows] or ["(empty)"]}
+
+
+def timetable_update(action, activity, days=None, start=None, end=None, alert=None):
+    """Add, change or remove one timetable row, then refresh the repeating calendar events."""
+    rows = timetable.load()
+    matches = _find_rows(rows, activity)
+    action = str(action or "add").lower()
+    if action in ("remove", "delete"):
+        if not matches:
+            return {"error": f"'{activity}' is not in the timetable.", "timetable": [r["Activity"] for r in rows]}
+        rows = [r for r in rows if r not in matches]
+    else:
+        old = matches[0] if matches else {}
+        new = {"Activity": (old.get("Activity") if old and len(str(activity)) < len(old.get("Activity", "")) else
+                            str(activity).strip().capitalize()),
+               "Days": days_from_words(days) or old.get("Days") or "Every day",
+               "Start": _clock(start) or old.get("Start"), "End": _clock(end) or old.get("End"),
+               "Alert": bool(alert) if alert is not None else bool(old.get("Alert", False))}
+        if new["Start"] and not new["End"]:
+            new["End"] = (datetime.combine(date.today(), new["Start"]) + timedelta(hours=1)).time()
+        if not new["Start"] or new["End"] <= new["Start"]:
+            return {"error": "Please tell me the start and end time, e.g. 'from 9 to 11 am'."}
+        rows = [r for r in rows if r not in matches] + [new]
+    saved = timetable.save(rows)
+    res = timetable.apply(saved)
+    if action in ("remove", "delete"):
+        changed = "Removed " + ", ".join(r["Activity"] for r in matches)
+    else:
+        changed = (f"{'Changed' if matches else 'Added'} {new['Activity']}: {new['Days']}, "
+                   f"{new['Start']:%I:%M %p} to {new['End']:%I:%M %p}".replace(" 0", " ")
+                   + (" with a 15-minute alert" if new["Alert"] else ""))
+    return {"status": "timetable_updated", "changed": changed, "calendar_blocks": res["created"],
+            "timetable": [f"{r['Activity']}: {r['Days']}, {r['Start']:%I:%M %p}-{r['End']:%I:%M %p}" for r in saved]}
+
+
 def log_phd_progress(entry, project=""):
     return phd_log.add_entry(entry, project)
 
@@ -234,7 +318,7 @@ def get_phd_progress(days=7):
 
 FUNCS = {f.__name__: f for f in (list_events, find_free_slots, create_event, reschedule_event,
                                  cancel_event, lookup_contact, log_phd_progress, get_phd_progress,
-                                 check_in, get_scores)}
+                                 check_in, get_scores, timetable_update, timetable_show)}
 
 _dt = "ISO date-time in the user's timezone, e.g. 2026-12-03T15:00"
 TOOL_SPECS = [
@@ -297,6 +381,19 @@ TOOL_SPECS = [
          "status": {"type": "string", "enum": ["done", "skipped"]}},
          "required": ["items"]}},
     {"name": "get_scores", "description": "The user's Focus Score and work, meeting, task and PhD-log scores for the last 7 days.",
+     "parameters": {"type": "object", "properties": {}, "required": []}},
+    {"name": "timetable_update",
+     "description": "Add, change or remove ONE block of the user's daily timetable/routine (Plan tab). The repeating "
+                    "calendar events are updated automatically. For several blocks, call it once per block.",
+     "parameters": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["add", "change", "remove"]},
+         "activity": {"type": "string", "description": "e.g. Gym, Research work, Lunch"},
+         "days": {"type": "string", "enum": timetable.DAY_OPTIONS},
+         "start": {"type": "string", "description": "HH:MM 24-hour, e.g. 06:00"},
+         "end": {"type": "string", "description": "HH:MM 24-hour"},
+         "alert": {"type": "boolean", "description": "15-minute alert before this block"}},
+         "required": ["action", "activity"]}},
+    {"name": "timetable_show", "description": "Read the user's current timetable/routine.",
      "parameters": {"type": "object", "properties": {}, "required": []}},
 ]
 

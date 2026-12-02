@@ -173,6 +173,9 @@ class RuleBrain:
             r = run("log_phd_progress", entry=m.group(1).strip())
             return ("Saved to your PhD log." if r.get("saved") else f"Couldn't save: {r.get('error')}"), actions
 
+        if re.search(r"\b(time ?table|routine|plan tab|my plan)\b", low):
+            return self._timetable(text, low, run), actions
+
         if re.search(r"\b(score|performance|how am i doing|how did i do|focus)\b", low):
             r = run("get_scores")
             if "error" in r:
@@ -264,6 +267,43 @@ class RuleBrain:
             return f"You have {len(evs)} {'thing' if len(evs) == 1 else 'things'} {when}: {items}.", actions
 
         return HELP, actions
+
+    @staticmethod
+    def _timetable(text, low, run):
+        if re.search(r"\b(show|what|read|tell|list)\b", low) and not re.search(r"\b(add|put|change|update|set|move|remove|delete)\b", low):
+            r = run("timetable_show")
+            return "Your timetable: " + "; ".join(r.get("timetable", [])) + "."
+        removing = re.search(r"\b(remove|delete|drop|cancel)\b", low)
+        start_t, end_t, ttext = parse_times(text)
+        days_words = re.findall(r"every ?day|daily|weekdays?|weekends?|monday to friday|"
+                                r"(?:mon|tues|wednes|thurs|fri|satur|sun)days?", low)
+        activity = low
+        for piece in [ttext] + days_words:
+            if piece:
+                activity = activity.replace(piece, " ")
+        activity = re.sub(r"\b(please|can you|could you|agent|add|put|include|change|update|set|move|remove|delete|drop|"
+                          r"cancel|to|in|into|from|on|at|for|my|the|a|an|every|time ?table|routine|plan|tab|with|"
+                          r"alert|reminder|remind me|and|it|make)\b", " ", activity)
+        activity = " ".join(re.sub(r"[^a-z0-9 /&+-]", " ", activity).split()).strip(" -")
+        if not activity:
+            return ("Tell me the activity and time, e.g. “add gym to my timetable every day 6 to 7 am” or "
+                    "“remove lunch from my timetable”.")
+        args = {"action": "remove" if removing else ("change" if re.search(r"\b(change|update|move|set)\b", low)
+                                                     else "add"),
+                "activity": activity}
+        if not removing:
+            if start_t:
+                args["start"] = start_t.strftime("%H:%M")
+            if end_t:
+                args["end"] = end_t.strftime("%H:%M")
+            if days_words:
+                args["days"] = " ".join(days_words)
+            if re.search(r"\b(alert|remind)", low):
+                args["alert"] = True
+        r = run("timetable_update", **args)
+        if "error" in r:
+            return r["error"]
+        return f"{r.get('changed', 'Updated')}. Your timetable and calendar are updated."
 
     @staticmethod
     def _booked(r):

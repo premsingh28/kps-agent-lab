@@ -161,6 +161,10 @@ def ask(text):
         raw_events.clear()  # calendar changed: fetch fresh events
     if any(a["tool"] == "check_in" for a in actions):
         check_marks.clear()  # scores change after a voice check-in
+    if any(a["tool"] == "timetable_update" for a in actions):
+        for k in [k for k in ss.keys() if str(k).startswith("tt_")]:
+            del ss[k]  # Plan tab reloads the new timetable
+        raw_events.clear()
     if ss.speak:
         ss.pending_audio = voice.speak(reply)
 

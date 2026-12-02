@@ -23,8 +23,10 @@ _PARENT_SCRIPT = r"""
   if (!S) { st.unsupported = true; st.start = () => setBadge('Hands-free needs Chrome or Edge', '#7a2a2a'); st.stop = () => badge.style.display = 'none'; return; }
 
   const rec = new S();
-  rec.lang = 'en-IN'; rec.continuous = true; rec.interimResults = false;
-  let armed = false, armTimer = null, running = false;
+  rec.lang = 'en-IN'; rec.continuous = true; rec.interimResults = true;
+  // capture = we are recording a request; it ends after SILENCE ms of no speech (so long sentences work)
+  const SILENCE = 2500, FIRST_WORDS = 9000, MAX_TALK = 45000;
+  let armed = false, armTimer = null, running = false, buffer = '', lastFinal = '', maxTimer = null;
 
   function beep() {
     try { const a = new (W.AudioContext || W.webkitAudioContext)(), o = a.createOscillator(), g = a.createGain();
@@ -41,22 +43,51 @@ _PARENT_SCRIPT = r"""
     setBadge('⏳ ' + text, '#2f8f8a');
     setTimeout(() => { if (st.on && !armed) setBadge(IDLE, '#1f5d6e'); }, 6000);
   }
+  st.simulate = (texts, isFinal = true) => rec.onresult({resultIndex: 0, results: texts.map(t => Object.assign([{transcript: t}], {isFinal}))});  // testing
   st.send = send;  // also used for testing
 
   const WAKE = /\b(?:hey |hi |ok |okay )?(?:k\.? ?p\.? ?s\.? )?agent\b[\s,.!?:-]*/i;
+
+  function newPart(text) {
+    // Android Chrome repeats earlier words in each final result; keep only the new words
+    const t = text.trim();
+    if (lastFinal && t.toLowerCase().startsWith(lastFinal.toLowerCase())) {
+      const delta = t.slice(lastFinal.length).trim(); lastFinal = t; return delta;
+    }
+    lastFinal = t; return t;
+  }
+  function finishCapture() {
+    clearTimeout(armTimer); clearTimeout(maxTimer);
+    const text = buffer.trim(); armed = false; buffer = ''; lastFinal = '';
+    if (text) send(text); else if (st.on) setBadge(IDLE, '#1f5d6e');
+  }
+  function waitForSilence(ms) { clearTimeout(armTimer); armTimer = setTimeout(finishCapture, ms); }
+  function startCapture(initial) {
+    armed = true; buffer = initial || ''; clearTimeout(maxTimer);
+    maxTimer = setTimeout(finishCapture, MAX_TALK);
+    if (!buffer) beep();
+    setBadge('🎙️ Listening… ' + (buffer || 'say your request (I wait until you stop)'), '#c8663a');
+    waitForSilence(buffer ? SILENCE : FIRST_WORDS);
+  }
+
   rec.onresult = (e) => {
     if (!st.on || speaking()) return;
-    const r = e.results[e.results.length - 1];
-    if (!r.isFinal) return;
-    const text = r[0].transcript.trim();
-    if (armed) { armed = false; clearTimeout(armTimer); if (text) send(text); return; }
-    const m = text.match(WAKE);
-    if (!m) return;
-    const cmd = text.slice(m.index + m[0].length).trim();
-    if (cmd.split(/\s+/).length >= 2) { send(cmd); return; }
-    armed = true; beep();
-    setBadge('🎙️ Listening… say your request', '#c8663a');
-    armTimer = setTimeout(() => { armed = false; if (st.on) setBadge(IDLE, '#1f5d6e'); }, 8000);
+    let finals = '', interim = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const r = e.results[i];
+      if (r.isFinal) finals += ' ' + newPart(r[0].transcript); else interim += ' ' + r[0].transcript;
+    }
+    finals = finals.trim(); interim = interim.trim();
+    if (armed) {  // keep adding words while the person is still talking
+      if (finals) buffer = (buffer + ' ' + finals).trim();
+      setBadge('🎙️ ' + ((buffer + ' ' + interim).trim().slice(-70) || 'Listening…'), '#c8663a');
+      waitForSilence(SILENCE);
+      return;
+    }
+    if (!finals) return;
+    const m = finals.match(WAKE);
+    if (!m) { lastFinal = ''; return; }
+    startCapture(finals.slice(m.index + m[0].length).trim());
   };
   rec.onstart = () => { running = true; if (!armed) setBadge(IDLE, '#1f5d6e'); };
   rec.onend = () => { running = false; if (st.on) setTimeout(() => { try { rec.start(); } catch (e) {} }, 400); };
@@ -68,10 +99,9 @@ _PARENT_SCRIPT = r"""
   badge.onclick = () => {
     if (!st.on) { st.on = true; }
     if (!running) { try { rec.start(); } catch (e) {} }
-    // tap = talk now: the next sentence is the request (no need to say "Agent")
-    armed = true; beep(); clearTimeout(armTimer);
-    setBadge('🎙️ Listening… say your request', '#c8663a');
-    armTimer = setTimeout(() => { armed = false; if (st.on) setBadge(IDLE, '#1f5d6e'); }, 8000);
+    // tap = talk now (no need to say "Agent"); tap again while talking = send now
+    if (armed && buffer) { finishCapture(); return; }
+    lastFinal = ''; startCapture('');
   };
   st.start = () => { if (!running) { try { rec.start(); } catch (e) {} } };
   st.stop = () => { try { rec.abort(); } catch (e) {} badge.style.display = 'none'; };
